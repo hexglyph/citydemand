@@ -1,24 +1,9 @@
-import { NextAuthOptions } from 'next-auth'
-import GoogleProvider from 'next-auth/providers/google'
-import AppleProvider from 'next-auth/providers/apple'
-import clientPromise from '@/lib/mongodb'
+import type { NextAuthOptions } from 'next-auth'
+import GoogleProvider from "next-auth/providers/google"
+import AppleProvider from "next-auth/providers/apple"
+import clientPromise from "@/lib/mongodb"
 import { MongoDBAdapter } from "@next-auth/mongodb-adapter"
-import { Session } from 'next-auth'
-
-// Extend the built-in session type
-interface ExtendedSession extends Session {
-    user: {
-        id: string;
-        name?: string | null;
-        email?: string | null;
-        image?: string | null;
-        level?: number;
-        experience?: number;
-        hp?: number;
-        mana?: number;
-        rank?: string;
-    }
-}
+import type { Session } from "next-auth"
 
 const authOptions: NextAuthOptions = {
     adapter: MongoDBAdapter(clientPromise),
@@ -35,8 +20,8 @@ const authOptions: NextAuthOptions = {
     callbacks: {
         async signIn({ user }) {
             const client = await clientPromise
-            const db = client.db('spcity')
-            const playersCollection = db.collection('players')
+            const db = client.db("spcity")
+            const playersCollection = db.collection("players")
 
             const existingPlayer = await playersCollection.findOne({ email: user.email })
 
@@ -48,7 +33,9 @@ const authOptions: NextAuthOptions = {
                     experience: 0,
                     hp: 10,
                     mana: 10,
-                    rank: 'Bronze 3',
+                    rank: "Bronze 3",
+                    role: "user", // Default role
+                    publicAdminRole: null, // Default public admin role
                     createdAt: new Date(),
                     updatedAt: new Date(),
                 })
@@ -56,41 +43,49 @@ const authOptions: NextAuthOptions = {
 
             return true
         },
-        async session({ session, token }): Promise<ExtendedSession> {
+        async session({ session, token }): Promise<Session> {
             const client = await clientPromise
-            const db = client.db('spcity')
-            const playersCollection = db.collection('players')
+            const db = client.db("spcity")
+            const playersCollection = db.collection("players")
 
             const playerData = await playersCollection.findOne({ email: session.user?.email })
 
             if (playerData) {
-                (session as ExtendedSession).user = {
+                session.user = {
                     ...session.user,
-                    id: token.sub || session.user.id, // Ensure id is always set
+                    id: token.sub || session.user.id,
                     level: playerData.level,
                     experience: playerData.experience,
                     hp: playerData.hp,
                     mana: playerData.mana,
                     rank: playerData.rank,
+                    role: playerData.role || "user",
+                    publicAdminRole: playerData.publicAdminRole || null,
                 }
             } else if (session.user) {
-                // Ensure id is set even if player data is not found
-                (session as ExtendedSession).user.id = token.sub || session.user.id
+                session.user.id = token.sub || session.user.id
             }
 
-            return session as ExtendedSession
+            return session
+        },
+        async jwt({ token, user }) {
+            if (user) {
+                token.role = user.role
+                token.publicAdminRole = user.publicAdminRole
+            }
+            return token
         },
     },
     pages: {
-        signIn: '/auth/signin',
-        signOut: '/auth/signout',
-        error: '/auth/error',
+        signIn: "/auth/signin",
+        signOut: "/auth/signout",
+        error: "/auth/error",
     },
     session: {
-        strategy: 'jwt',
+        strategy: "jwt",
     },
     secret: process.env.NEXTAUTH_SECRET,
 }
 
-export default authOptions;
+export default authOptions
 

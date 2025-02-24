@@ -33,6 +33,7 @@
     "**/*.ts",
     "**/*.tsx",
     ".next/types/**/*.ts",
+    "next-auth.d.ts",
     "src/models/GridCell.js",
     "src/models/saoPauloBoundary.js"
   ],
