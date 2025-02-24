@@ -13,7 +13,7 @@ export async function middleware(request: NextRequest) {
         path === "/termos" ||
         path === "/privacidade" ||
         path === "/sp" ||
-        path.startsWith("/api/public")
+        path.startsWith("/api/")
 
     // Get the token and extract role information
     const token = await getToken({
