@@ -6,7 +6,6 @@ const GRID_SIZE_DEGREES = 5 / 111000 // 5 meters in degrees
 
 self.onmessage = (e: MessageEvent) => {
     const { bounds, zoom, governedCells, saoPauloBoundary, showGrid } = e.data
-
     const cells = calculateVisibleCells(bounds, zoom, governedCells, saoPauloBoundary, showGrid)
     self.postMessage(cells)
 }
@@ -22,8 +21,11 @@ function calculateVisibleCells(
     const cellsX = Math.ceil((east - west) / GRID_SIZE_DEGREES)
     const cellsY = Math.ceil((north - south) / GRID_SIZE_DEGREES)
 
-    const maxCells = 2000 // Increased for better coverage
-    if (cellsX * cellsY > maxCells) return []
+    const maxCells = 1300 // Aumentado para suportar áreas maiores
+    if (cellsX * cellsY > maxCells) {
+        console.warn(`Número de células (${cellsX * cellsY}) excedeu o limite de ${maxCells}. Retornando vazio.`)
+        return []
+    }
 
     const startLat =
         Math.floor((south - SAO_PAULO_CENTER.lat) / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES + SAO_PAULO_CENTER.lat
@@ -43,11 +45,8 @@ function calculateVisibleCells(
                 const cellNumber = calculateCellNumber(cellLat, cellLon)
                 const isGoverned = governedCells.includes(cellNumber)
 
-                if (isGoverned) {
-                    console.debug("Found governed cell:", cellNumber)
-                }
-
-                if (isGoverned || (showGrid && zoom >= 18)) {
+                // Mostrar todas as células se showGrid for true, independentemente do zoom
+                if (isGoverned || showGrid) {
                     cells.push({
                         cellNumber,
                         isGoverned,
@@ -61,7 +60,10 @@ function calculateVisibleCells(
                 }
             }
 
-            if (cells.length >= maxCells) return cells
+            if (cells.length >= maxCells) {
+                console.warn(`Limite de ${maxCells} células atingido.`)
+                return cells
+            }
         }
     }
 
@@ -73,4 +75,3 @@ function calculateCellNumber(lat: number, lng: number): number {
     const lngOffset = Math.round((lng - SAO_PAULO_CENTER.lng) / GRID_SIZE_DEGREES)
     return latOffset * 1000000 + lngOffset
 }
-

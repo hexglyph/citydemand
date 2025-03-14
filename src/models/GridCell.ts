@@ -19,6 +19,13 @@ export interface GridCell {
         claimedAt: Date
         expiresAt: Date
     }
+    demands?: {
+        demandId: ObjectId
+        serviceOrderId: string
+        title: string
+        status: string
+        createdAt: Date
+    }[]
     data: Record<string, unknown>
 }
 

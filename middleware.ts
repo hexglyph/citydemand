@@ -12,8 +12,17 @@ export async function middleware(request: NextRequest) {
         path === "/cadastro" ||
         path === "/termos" ||
         path === "/privacidade" ||
-        path === "/sp" ||
-        path.startsWith("/api/")
+        path.startsWith("/api/public")
+
+    // Skip middleware for API routes except those that explicitly need auth checks
+    const isApiPath = path.startsWith("/api/")
+    const isProtectedApiPath =
+        path.startsWith("/api/demand/create") || path.startsWith("/api/demand/update") || path.startsWith("/api/player/")
+
+    // Skip middleware for non-protected API routes
+    if (isApiPath && !isProtectedApiPath) {
+        return NextResponse.next()
+    }
 
     // Get the token and extract role information
     const token = await getToken({
@@ -22,13 +31,13 @@ export async function middleware(request: NextRequest) {
     })
 
     // Check if the path requires authentication
-    const isHomePath = path.startsWith("/home")
+    const isAuthenticatedPath = path.startsWith("/authenticated")
 
     // Check if the path requires admin access
-    const isAdminPath = path.startsWith("/admin")
+    const isAdminPath = path.startsWith("/authenticated/admin")
 
     // Check if the path requires public admin access
-    const isPublicAdminPath = path.startsWith("/dashboard")
+    const isPublicAdminPath = path.startsWith("/authenticated/dashboard")
 
     // If the path is not public and there's no token, redirect to login
     if (!isPublicPath && !token) {
@@ -36,7 +45,7 @@ export async function middleware(request: NextRequest) {
     }
 
     // If trying to access authenticated area without a token
-    if (isHomePath && !token) {
+    if (isAuthenticatedPath && !token) {
         return NextResponse.redirect(new URL("/login", request.url))
     }
 
@@ -68,13 +77,12 @@ export const config = {
     matcher: [
         /*
          * Match all request paths except for the ones starting with:
-         * - api (API routes)
          * - _next/static (static files)
          * - _next/image (image optimization files)
          * - favicon.ico (favicon file)
          * - public (public files)
          */
-        "/((?!api|_next/static|_next/image|favicon.ico|public).*)",
+        "/((?!_next/static|_next/image|favicon.ico|public).*)",
     ],
 }
 

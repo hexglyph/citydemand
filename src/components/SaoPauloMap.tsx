@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 "use client"
 
 import { useEffect, useRef, useState, useCallback, useMemo } from "react"
@@ -8,20 +7,27 @@ import CellMenu from "./CellMenu"
 import SearchBar from "./SearchBar"
 import { saoPauloBoundary } from "../data/pilotoBoundary"
 import type { GridCell } from "@/models/GridCell"
-import { FaLocationArrow } from "react-icons/fa"
+import { FaLocationArrow, FaLayerGroup } from "react-icons/fa"
 import debounce from "lodash/debounce"
 import { toast } from "react-toastify"
 import * as turf from "@turf/turf"
+import MultiCellActions from "./MultiCellActions"
 
-declare global {
-  interface Window {
-    google: typeof google
-  }
+// Removido: import type { google } from "@react-google-maps/api"
+// Removido: declare global { interface Window { google: typeof google } }
+// O tipo google já está disponível globalmente quando a API carrega
+
+interface SelectedCellInfo {
+  cellNumber: number
+  rectangle: google.maps.Rectangle // Usamos o google global diretamente
+  data: GridCell | null
 }
 
 const SAO_PAULO_CENTER = { lat: -23.555153873167974, lng: -46.51717973826744 }
 const INITIAL_ZOOM = 14
 const MAX_ZOOM = 22
+const GRID_SIZE = 5 // meters
+const GRID_SIZE_DEGREES = GRID_SIZE / 111000 // Approximate conversion from meters to degrees
 
 const mapContainerStyle = {
   width: "100%",
@@ -41,18 +47,95 @@ const SaoPauloMap = () => {
   const [governedCells, setGovernedCells] = useState<number[]>([])
   const workerRef = useRef<Worker | null>(null)
 
+  // Novos estados para seleção múltipla
+  const [isSelecting, setIsSelecting] = useState(false)
+  const [selectedCells, setSelectedCells] = useState<SelectedCellInfo[]>([])
+  const [isDragging, setIsDragging] = useState(false)
+  const dragStartRef = useRef<google.maps.LatLng | null>(null)
+  const lastCellRef = useRef<number | null>(null)
+  const [showMultiCellActions, setShowMultiCellActions] = useState(false)
+
   const { isLoaded } = useJsApiLoader({
     id: "google-map-script",
     googleMapsApiKey: process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY!,
   })
 
+  // Função para limpar seleção múltipla
+  const clearMultiSelection = useCallback(() => {
+    selectedCells.forEach((cell) => {
+      cell.rectangle.setOptions({
+        fillColor: cell.rectangle.get("originalFillColor") || "transparent",
+        fillOpacity: cell.rectangle.get("originalFillOpacity") || 0,
+        strokeColor: cell.rectangle.get("originalStrokeColor") || "black",
+        strokeWeight: 1,
+      })
+    })
+    setSelectedCells([])
+    setIsSelecting(false)
+  }, [selectedCells])
+
+  // Modificar a função toggleGrid para incluir limpeza da seleção
   const toggleGrid = () => {
+    clearMultiSelection()
     setShowGrid((prev) => !prev)
   }
 
+  // Função para adicionar célula à seleção múltipla
+  const addCellToSelection = useCallback(
+    async (cellNumber: number, rectangle: google.maps.Rectangle) => {
+      if (selectedCells.length >= 5 || selectedCells.some((c) => c.cellNumber === cellNumber)) {
+        return
+      }
+
+      try {
+        const response = await fetch(`/api/gridcell?cellNumber=${cellNumber}`)
+        if (!response.ok) {
+          throw new Error("Failed to fetch cell data")
+        }
+
+        const cellData: GridCell | null = await response.json()
+
+        // Guardar cores originais
+        const originalFillColor = rectangle.get("fillColor") || "transparent"
+        const originalFillOpacity = rectangle.get("fillOpacity") || 0
+        const originalStrokeColor = rectangle.get("strokeColor") || "black"
+
+        rectangle.set("originalFillColor", originalFillColor)
+        rectangle.set("originalFillOpacity", originalFillOpacity)
+        rectangle.set("originalStrokeColor", originalStrokeColor)
+
+        // Destacar a célula selecionada
+        rectangle.setOptions({
+          fillColor: "blue",
+          fillOpacity: 0.3,
+          strokeColor: "blue",
+          strokeWeight: 2,
+        })
+
+        setSelectedCells((prev) => [
+          ...prev,
+          {
+            cellNumber,
+            rectangle,
+            data: cellData,
+          },
+        ])
+
+        lastCellRef.current = cellNumber
+      } catch (error) {
+        console.error("Error fetching cell data for selection:", error)
+      }
+    },
+    [selectedCells],
+  )
+
+  // Modificar updateSelectedCellHighlight para trabalhar com seleção múltipla
   const updateSelectedCellHighlight = useCallback(
     (cell: GridCell | null) => {
       if (!map) return
+
+      // Limpar seleção múltipla ao selecionar uma única célula
+      clearMultiSelection()
 
       if (selectedCellLayerRef.current) {
         selectedCellLayerRef.current.setMap(null)
@@ -77,11 +160,20 @@ const SaoPauloMap = () => {
         })
       }
     },
-    [map],
+    [map, clearMultiSelection],
   )
 
+  // Modificar handleCellAction para suportar seleção múltipla
   const handleCellAction = useCallback(
-    async (cellNumber: number) => {
+    async (cellNumber: number, latLng: google.maps.LatLng, rectangle: google.maps.Rectangle) => {
+      if (isDragging) {
+        // Se estiver arrastando, adicionar à seleção múltipla
+        if (selectedCells.length < 5) {
+          await addCellToSelection(cellNumber, rectangle)
+        }
+        return
+      }
+
       try {
         const response = await fetch(`/api/gridcell?cellNumber=${cellNumber}`)
         if (!response.ok) {
@@ -100,11 +192,75 @@ const SaoPauloMap = () => {
         toast.error(`Error: ${error instanceof Error ? error.message : "Unknown error"}. Please try again.`)
       }
     },
-    [updateSelectedCellHighlight],
+    [updateSelectedCellHighlight, isDragging, selectedCells.length, addCellToSelection],
   )
 
+  // Adicionar handlers para eventos de mouse/toque
+  const handleMouseDown = useCallback(
+    (e: google.maps.MapMouseEvent) => {
+      if (!map || !e.latLng) return
+
+      dragStartRef.current = e.latLng
+      setIsDragging(true)
+      setIsSelecting(true)
+
+      // Prevenir comportamento padrão do mapa
+      map.setOptions({ draggable: false })
+    },
+    [map],
+  )
+
+  const handleMouseMove = useCallback(
+    (e: google.maps.MapMouseEvent) => {
+      if (!isDragging || !e.latLng || !map) return
+
+      // Encontrar a célula sob o cursor
+      const lat = e.latLng.lat()
+      const lng = e.latLng.lng()
+
+      // Calcular o número da célula
+      const latOffset = Math.round((lat - SAO_PAULO_CENTER.lat) / GRID_SIZE_DEGREES)
+      const lngOffset = Math.round((lng - SAO_PAULO_CENTER.lng) / GRID_SIZE_DEGREES)
+      const cellNumber = latOffset * 1000000 + lngOffset
+
+      // Se for uma nova célula e não estiver já selecionada
+      if (cellNumber !== lastCellRef.current && !selectedCells.some((c) => c.cellNumber === cellNumber)) {
+        // Encontrar o retângulo correspondente
+        const rectangle = gridLayerRef.current.get(cellNumber) || governedCellsLayerRef.current.get(cellNumber)
+
+        if (rectangle && selectedCells.length < 5) {
+          addCellToSelection(cellNumber, rectangle)
+        }
+      }
+    },
+    [isDragging, map, selectedCells, addCellToSelection],
+  )
+
+  const handleMouseUp = useCallback(() => {
+    if (!map) return
+
+    setIsDragging(false)
+    dragStartRef.current = null
+    lastCellRef.current = null
+
+    // Restaurar comportamento padrão do mapa
+    map.setOptions({ draggable: true })
+
+    // Se não selecionou nenhuma célula, limpar modo de seleção
+    if (selectedCells.length === 0) {
+      setIsSelecting(false)
+    }
+  }, [map, selectedCells.length])
+
+  // Adicionar botão para mostrar ações com células selecionadas
+  const handleMultiCellAction = useCallback(() => {
+    if (selectedCells.length === 0) return
+
+    setShowMultiCellActions(true)
+  }, [selectedCells])
+
   const saoPauloBoundaryPolygon = useMemo(() => {
-    const coords = (saoPauloBoundary.features[0].geometry as any).coordinates[0]
+    const coords = saoPauloBoundary.features[0].geometry.coordinates[0]
     const polygon = turf.polygon([coords])
     const simplifiedPolygon = turf.simplify(polygon, { tolerance: 0.0001, highQuality: true })
     return {
@@ -134,8 +290,8 @@ const SaoPauloMap = () => {
         west: sw.lng(),
       },
       center: {
-        lat: center?.lat(),
-        lng: center?.lng(),
+        lat: center.lat(),
+        lng: center.lng(),
       },
       zoom,
       governedCells,
@@ -283,6 +439,7 @@ const SaoPauloMap = () => {
         }
       }
 
+      // Only fetch if we don't have valid cached data
       fetchGovernedCells().then((cells) => {
         if (cells) {
           setGovernedCells(cells)
@@ -329,7 +486,7 @@ const SaoPauloMap = () => {
           })
 
           rectangle.addListener("click", (e: google.maps.MapMouseEvent) => {
-            if (e.latLng) handleCellAction(cell.cellNumber)
+            if (e.latLng) handleCellAction(cell.cellNumber, e.latLng, rectangle)
           })
 
           if (cell.isGoverned) {
@@ -415,18 +572,37 @@ const SaoPauloMap = () => {
     [map, updateSelectedCellHighlight],
   )
 
+  // Modificar a função onMapLoad para adicionar os listeners de eventos
   const onMapLoad = useCallback(
     (map: google.maps.Map) => {
       setMap(map)
       const boundaryPolygon = new google.maps.Polygon({
-        paths: saoPauloBoundaryPolygon.original.map((coord: any) => ({ lat: coord[1], lng: coord[0] })),
+        paths: saoPauloBoundaryPolygon.original.map((coord) => ({ lat: coord[1], lng: coord[0] })),
         strokeColor: "black",
         strokeWeight: 2,
         fillOpacity: 0,
       })
       boundaryPolygon.setMap(map)
+
+      // Adicionar listeners para eventos de mouse/toque
+      map.addListener("mousedown", handleMouseDown)
+      map.addListener("mousemove", handleMouseMove)
+      map.addListener("mouseup", handleMouseUp)
+      map.addListener("dragstart", () => {
+        // Se começar a arrastar o mapa, cancelar seleção
+        if (isSelecting) {
+          clearMultiSelection()
+        }
+      })
     },
-    [saoPauloBoundaryPolygon.original],
+    [
+      saoPauloBoundaryPolygon.original,
+      handleMouseDown,
+      handleMouseMove,
+      handleMouseUp,
+      clearMultiSelection,
+      isSelecting,
+    ],
   )
 
   useEffect(() => {
@@ -456,6 +632,7 @@ const SaoPauloMap = () => {
           maxZoom: MAX_ZOOM,
           streetViewControl: false,
           mapTypeControl: false,
+          gestureHandling: "greedy",
         }}
         onLoad={onMapLoad}
         onZoomChanged={debouncedUpdateGrid}
@@ -472,10 +649,32 @@ const SaoPauloMap = () => {
           disabled={isLocating}
         >
           <FaLocationArrow className="mr-2" />
-          {isLocating ? "Localizando..." : "Minha localização"}
+          {isLocating ? "Localizando..." : "Encontrar-me"}
         </button>
+
+        {isSelecting && (
+          <>
+            <div className="bg-white p-2 rounded shadow">
+              <p className="text-sm font-medium">Células selecionadas: {selectedCells.length}/5</p>
+            </div>
+            <button
+              className="bg-blue-500 text-white px-4 py-2 rounded shadow hover:bg-blue-600 transition-colors flex items-center justify-center w-full"
+              onClick={handleMultiCellAction}
+              disabled={selectedCells.length === 0}
+            >
+              <FaLayerGroup className="mr-2" />
+              Ações com células ({selectedCells.length})
+            </button>
+            <button
+              className="bg-red-500 text-white px-4 py-2 rounded shadow hover:bg-red-600 transition-colors flex items-center justify-center w-full"
+              onClick={clearMultiSelection}
+            >
+              Cancelar seleção
+            </button>
+          </>
+        )}
       </div>
-      {selectedCell && (
+      {selectedCell && !isSelecting && (
         <CellMenu
           cellNumber={selectedCell.cellNumber}
           cellData={selectedCell}
@@ -483,6 +682,15 @@ const SaoPauloMap = () => {
             setSelectedCell(null)
             updateSelectedCellHighlight(null)
           }}
+        />
+      )}
+      {showMultiCellActions && (
+        <MultiCellActions
+          selectedCells={selectedCells.map((cell) => ({
+            cellNumber: cell.cellNumber,
+            data: cell.data,
+          }))}
+          onClose={() => setShowMultiCellActions(false)}
         />
       )}
     </div>

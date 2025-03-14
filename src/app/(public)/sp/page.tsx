@@ -31,6 +31,7 @@ export default function MapPage() {
                 <div className="flex-grow relative">
                     <MapWrapper />
                 </div>
+
             </main>
         </>
     )
